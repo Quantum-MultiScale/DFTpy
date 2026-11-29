@@ -28,7 +28,9 @@ def test_gaussian_impulse_normalized_integral():
     dt = 0.01
     t = np.arange(-20.0, 20.0, dt)
     g = gaussian_impulse(t, tw, t0=0.0, normalize=True)
-    integral = np.trapz(g, t)
+    # NumPy 2 renamed trapz to trapezoid; 3.9/3.10 CI still has the old name.
+    integrate = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+    integral = integrate(g, t)
     assert integral == pytest.approx(1.0, rel=1e-3)
 
 
