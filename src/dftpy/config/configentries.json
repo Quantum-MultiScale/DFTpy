@@ -8,7 +8,7 @@
       "type": "cstr",
       "default": "Optdensity",
       "comment": "The task to be performed.",
-      "options": "Optdensity, Calculation, Propagate, Casida, Diagonalize, Inversion, Stopping"
+      "options": "Optdensity, Calculation, Propagate, Casida, Diagonalize, Inversion, Stopping, DSF"
     },
     "calctype": {
       "type": "cstrlist",
@@ -805,6 +805,42 @@
       "type": "int",
       "default": 0,
       "comment": "Index into dsf_q_target for the driving cos(q·r) wavevector (nearest mesh G)."
+    }
+  },
+  "DSF": {
+    "comment": {
+      "type": "str",
+      "default": "Scalar cos(q·r) drive for task = DSF. Raw delta rho_q(t) is written as NumPy .npy files."
+    },
+    "q": {
+      "type": "floatlist",
+      "default": "0.7",
+      "comment": "Target |q| in 1/bohr. The drive is the cell-commensurate wavevector along z nearest the first entry."
+    },
+    "v0": {
+      "type": "float",
+      "default": 1e-4,
+      "comment": "Amplitude in Hartree of v0 * g(t) * 2 cos(q·r)."
+    },
+    "tw": {
+      "type": "float",
+      "default": 0.3,
+      "comment": "Width of the normalized Gaussian g(t), in a.u. of time."
+    },
+    "t0": {
+      "type": "float",
+      "default": 1.5,
+      "comment": "Center of g(t) in a.u. Keep the whole pulse inside the propagation."
+    },
+    "temperature": {
+      "type": "float",
+      "default": 2.0,
+      "comment": "Electronic temperature in eV used when S(omega) is built from Im chi."
+    },
+    "outfile": {
+      "type": "str",
+      "default": "dsf",
+      "comment": "File stem. The run writes <stem>_t.npy and <stem>_delta_rho.npy."
     }
   },
   "CASIDA": {

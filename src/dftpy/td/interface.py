@@ -82,6 +82,17 @@ def config_for_ground_state(config):
     return new
 
 
+def DSFRunner(config, rho0, E_v_Evaluator):
+    """Ground-state density in, raw delta rho_q(t) binaries out."""
+    from dftpy.td.dsf_runner import DSFRunner as _DSFRunner
+
+    runner = _DSFRunner.from_config(config, rho0, E_v_Evaluator)
+    sprint("Start dynamic structure factor.")
+    runner()
+    sprint("Dynamic structure factor done.")
+    return runner
+
+
 def StoppingPowerRunner(config, rho0, E_v_Evaluator, ions=None):
     """Fly the ``[PROJECTILE]`` through a ground-state density."""
     from dftpy.td.stopping_runner import StoppingRunner
