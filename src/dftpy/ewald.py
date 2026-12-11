@@ -980,3 +980,114 @@ class ewald(object):
                 k += 1
 
         return S_rec
+
+
+class ProjectileEwald:
+    """Ewald force on one moving point charge. The host structure factor is cached."""
+
+    def __init__(self, grid, host_positions, host_zion, proj_zion, precision=1.0e-8):
+        from dftpy.ions import Ions
+
+        self.grid = grid
+        self.mp = grid.mp
+        self.precision = float(precision)
+        self.proj_zion = float(proj_zion)
+        host = np.asarray(host_positions, dtype=float).reshape(-1, 3)
+        z_host = np.asarray(host_zion, dtype=float)
+        if z_host.ndim == 0:
+            z_host = np.full(len(host), float(z_host))
+        else:
+            z_host = z_host.reshape(-1)
+            if z_host.size != len(host):
+                raise ValueError(
+                    f"host_zion has length {z_host.size}, expected {len(host)}")
+        self.host = host
+        self.z_host = z_host
+        self.n_host = len(host)
+
+        recip = grid.get_reciprocal()
+        lattice = np.asarray(grid.lattice, dtype=float)
+        gmax = float(np.sqrt(recip.g2max))
+        # Get_Best_eta reads charges and nat. The extra site carries Z_p.
+        eta_pos = np.zeros((1, 3)) if self.n_host == 0 else np.vstack([host, np.zeros(3)])
+        eta_ions = Ions(
+            numbers=np.ones(self.n_host + 1, dtype=int),
+            positions=eta_pos,
+            charges=np.append(z_host, self.proj_zion),
+            cell=lattice, units="au")
+        self.eta = ewald.Get_Best_eta(None, self.precision, gmax, eta_ions)
+        self.eta_sqrt = float(np.sqrt(self.eta))
+        mask = np.asarray(recip.mask)
+        self.g = np.ascontiguousarray(np.asarray(recip.g)[:, mask])
+        self.kernel = (np.exp(-np.asarray(recip.gg)[mask] / (4.0 * self.eta))
+                       * np.asarray(recip.invgg)[mask])
+        if self.n_host:
+            host_ions = Ions(numbers=np.ones(self.n_host, dtype=int), positions=host,
+                             charges=z_host, cell=lattice, units="au")
+            self.Sh = np.asarray(host_ions.total_strf(recip))[mask]
+        else:
+            self.Sh = np.zeros(self.g.shape[1], dtype=np.complex128)
+        self.volume = float(grid.volume)
+        self._prepare_images(lattice)
+
+    def _prepare_images(self, lattice):
+        L = np.sqrt(np.einsum("ij->i", lattice ** 2))
+        rmax = float(sp.erfcinv(self.precision / 3.0) / self.eta_sqrt)
+        n_img = np.ceil(rmax / L).astype(int)
+        images = []
+        for ix in range(-n_img[0], n_img[0] + 1):
+            for iy in range(-n_img[1], n_img[1] + 1):
+                for iz in range(-n_img[2], n_img[2] + 1):
+                    images.append(np.array([ix, iy, iz], dtype=float) @ lattice)
+        self.images = np.asarray(images, dtype=float)
+        self.rmax = rmax
+
+    def force(self, R_proj):
+        """Force on the projectile at cartesian position ``R_proj`` (bohr)."""
+        R = np.asarray(R_proj, dtype=float).reshape(3)
+        F = self._force_rec(R) + self._force_real(R)
+        if self.mp.is_mpi:
+            from dftpy.functional.total_functional import _mpi_reduce_forces
+            F = _mpi_reduce_forces(self.mp, F)
+        return np.asarray(F, dtype=float)
+
+    def _force_rec(self, R):
+        phase = np.exp(-1j * (self.g[0] * R[0] + self.g[1] * R[1] + self.g[2] * R[2]))
+        # Im(conj(Z_p e^{-iG·R}) S_host). The projectile self term vanishes.
+        cross = self.proj_zion * (
+            phase.real * self.Sh.imag - phase.imag * self.Sh.real)
+        return (8.0 * np.pi / self.volume) * (self.g @ (cross * self.kernel))
+
+    def _force_real(self, R):
+        F = np.zeros(3, dtype=float)
+        lb, ub = self.mp.split_number(self.n_host)
+        if ub > lb:
+            hosts = self.host[lb:ub]
+            z = self.z_host[lb:ub]
+            for T in self.images:
+                # Image sits at R_host - T, matching ewald.Forces_real.
+                vec = (R + T) - hosts
+                dist = np.linalg.norm(vec, axis=1)
+                sel = (dist < self.rmax) & (dist > 0.001)
+                if not np.any(sel):
+                    continue
+                x = dist[sel] * self.eta_sqrt
+                fac = (
+                    sp.erfc(x) / x ** 3
+                    + 2.0 / np.sqrt(np.pi) * np.exp(-(x * x)) / x ** 2
+                )
+                F += self.proj_zion * np.einsum("i,ij->j", z[sel] * fac, vec[sel])
+        if self.mp.rank == 0:
+            z2 = self.proj_zion * self.proj_zion
+            for T in self.images:
+                dist = float(np.linalg.norm(T))
+                if not (0.001 < dist < self.rmax):
+                    continue
+                x = dist * self.eta_sqrt
+                fac = (
+                    sp.erfc(x) / x ** 3
+                    + 2.0 / np.sqrt(np.pi) * np.exp(-(x * x)) / x ** 2
+                )
+                F += z2 * T * fac
+        F *= self.eta_sqrt ** 3
+        return F

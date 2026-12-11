@@ -18,7 +18,10 @@ def GetConf():
 
 def RunJob(args):
     from dftpy.interface import ConfigParser, OptimizeDensityConf, InvertRunner
-    from dftpy.td.interface import CasidaRunner, DiagonalizeRunner
+    from dftpy.td.interface import (
+        CasidaRunner, DiagonalizeRunner, DSFRunner, StoppingPowerRunner,
+        config_for_ground_state, stopping_propagation_functional,
+    )
     from dftpy.td.real_time_runner import RealTimeRunner
     import time
     from dftpy.time_data import TimeData
@@ -38,14 +41,27 @@ def RunJob(args):
         sprint("#" * 80)
         TimeData.Begin("TOTAL")
 
-        if "Propagate" in config["JOB"]["task"]:
+        task = config["JOB"]["task"].lower()
+        if "stopping" in task:
+            # Ground state, then the projectile. The propagation functional is the named [KEDF].
+            gs = OptimizeDensityConf(config_for_ground_state(config), **others)
+            td_functional = stopping_propagation_functional(
+                config, others["E_v_Evaluator"])
+            StoppingPowerRunner(
+                config, gs["density"], td_functional, ions=others["ions"])
+        elif "dsf" in task:
+            gs = OptimizeDensityConf(config_for_ground_state(config), **others)
+            td_functional = stopping_propagation_functional(
+                config, others["E_v_Evaluator"])
+            DSFRunner(config, gs["density"], td_functional)
+        elif "propagate" in task:
             realtimerunner = RealTimeRunner(others["field"], config, others["E_v_Evaluator"])
             realtimerunner()
-        elif "Casida" in config["JOB"]["task"]:
+        elif "casida" in task:
             CasidaRunner(config, others["field"], others["E_v_Evaluator"])
-        elif "Diagonalize" in config["JOB"]["task"]:
+        elif "diagonalize" in task:
             DiagonalizeRunner(config, others["field"], others["ions"], others["E_v_Evaluator"])
-        elif "Inversion" in config["JOB"]["task"]:
+        elif "inversion" in task:
             InvertRunner(config, others["field"], others["E_v_Evaluator"])
         else:
             OptimizeDensityConf(config, **others)

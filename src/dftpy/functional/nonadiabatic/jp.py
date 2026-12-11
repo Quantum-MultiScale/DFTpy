@@ -56,7 +56,11 @@ def JP1Potential_alt(rho: DirectField, j: DirectField, cutoff: float = 1.0e-4, *
 
 
 def JP1(rho: DirectField, j: DirectField, calcType: Set[str], **kwargs) -> FunctionalOutput:
-    functional = FunctionalOutput(name="JP1")
+    functional = FunctionalOutput(name="JP1", energy=0.0)
     if "V" in calcType:
-        functional.potential = JP1Potential(rho, j, **kwargs)
+        # No current in a ground-state evaluation: the nonadiabatic piece is zero.
+        if j is None:
+            functional.potential = DirectField(grid=rho.grid)
+        else:
+            functional.potential = JP1Potential(rho, j, **kwargs)
     return functional
