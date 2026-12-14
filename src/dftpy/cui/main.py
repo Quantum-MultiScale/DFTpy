@@ -10,15 +10,29 @@ def GetConf():
 
     args = parser.parse_args()
     if args.mpi or pmi.size > 0:
-        from mpi4py import MPI
-        from dftpy.mpi import mp
-        mp.comm = MPI.COMM_WORLD
+        try:
+            from mpi4py import MPI
+        except Exception as err:
+            # SLURM_NTASKS (and the Intel/OpenMPI equivalents) are set for
+            # EVERY batch job, serial ones included, so pmi.size > 0 is only a
+            # hint that MPI might be wanted. With no usable MPI runtime behind
+            # it, a one-task job should run serial rather than refuse to start.
+            # A real multi-rank launch, or an explicit --mpi, still fails loudly:
+            # falling back there would run the whole job once per rank.
+            if args.mpi or pmi.size > 1:
+                raise
+            print("Note: {} ranks requested by the environment but mpi4py is "
+                  "unusable ({}). Running serial.".format(pmi.size, err))
+        else:
+            from dftpy.mpi import mp
+            mp.comm = MPI.COMM_WORLD
     return args
 
 
 def RunJob(args):
     from dftpy.interface import ConfigParser, OptimizeDensityConf, InvertRunner
-    from dftpy.td.interface import CasidaRunner, DiagonalizeRunner, StoppingPowerRunner, EhrenfestRunner
+    from dftpy.td.interface import CasidaRunner, DiagonalizeRunner, EhrenfestRunner, \
+        LanczosRunner
     from dftpy.td.real_time_runner import RealTimeRunner
     import time
     from dftpy.time_data import TimeData
@@ -41,10 +55,10 @@ def RunJob(args):
         if "Propagate" in config["JOB"]["task"]:
             realtimerunner = RealTimeRunner(others["field"], config, others["E_v_Evaluator"])
             realtimerunner()
-        elif "Stopping" in config["JOB"]["task"]:
-            StoppingPowerRunner(config, others["field"], others["E_v_Evaluator"])
         elif "Ehrenfest" in config["JOB"]["task"]:
             EhrenfestRunner(config, others["ions"], others["field"], others["E_v_Evaluator"])
+        elif "Lanczos" in config["JOB"]["task"]:
+            LanczosRunner(config, others["field"], others["ions"], others["E_v_Evaluator"])
         elif "Casida" in config["JOB"]["task"]:
             CasidaRunner(config, others["field"], others["E_v_Evaluator"])
         elif "Diagonalize" in config["JOB"]["task"]:
