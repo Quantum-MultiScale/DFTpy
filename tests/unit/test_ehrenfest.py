@@ -1,5 +1,6 @@
 import numpy as np
 import pathlib
+from numpy.testing import assert_allclose
 
 from ase.io import read
 from ase.md.verlet import VelocityVerlet
@@ -150,3 +151,89 @@ def test_electron_number_is_conserved(tmp_path, monkeypatch):
     calc.propagate(5)
     assert np.isclose(calc.rho.integral(), n0, rtol=1e-8)
     assert calc.n_electron_steps == 5
+
+
+def test_ion_potential_is_interpolated_across_the_substeps():
+    """The PP must be rebuilt DURING propagate(), not only at the endpoint.
+
+    Previously calculate() rebuilt the ionic potential at the new positions and
+    only then propagated the whole ionic step, so the electrons crossed the
+    interval seeing V_ion frozen at the endpoint - a sudden jump instead of ion
+    motion, an O(dt_ion) error in the coupling. This records the positions the
+    potential is actually built at and checks they sweep the step.
+    """
+    grid = DirectGrid(lattice=np.eye(3) * 10.0, nr=[16] * 3, full=True)
+    rho = DirectField(grid=grid)
+    rho[:] = 0.05
+    functionals = TotalFunctional(
+        KineticEnergyFunctional=Functional(type='KEDF', name='TFvW'),
+        HARTREE=Functional(type='HARTREE'))
+
+    calc = EhrenfestCalculator(evaluator=functionals, rho=rho,
+                               dt_elec=0.05, dt_ion=0.5, max_pc=20)
+    seen = []
+    calc._restart_pseudo = lambda pos: seen.append(np.array(pos, dtype=float))
+
+    r0 = np.zeros((1, 3))
+    r1 = np.zeros((1, 3))
+    r1[0, 2] = 1.0
+    calc.propagate(calc.nsub, r_start=r0, r_end=r1)
+
+    assert len(seen) == calc.nsub                 # one rebuild per sub-step
+    z = np.array([p[0, 2] for p in seen])
+    assert np.all(np.diff(z) > 0)                 # monotonically advancing
+    # midpoints of each sub-step: (k + 1/2)/nsub
+    assert_allclose(z, (np.arange(calc.nsub) + 0.5) / calc.nsub, atol=1e-12)
+
+
+def test_energy_follows_the_force_source():
+    """E and F must come from the same functional or nothing is conserved.
+
+    Ehrenfest conserves E_elec + KE_ion only because F = -dE_elec/dR. Reporting
+    a DFTpy energy while the ions move under QEpy forces breaks that identity,
+    so 'auto' makes the energy follow the forces. This checks the dispatch
+    without needing a real external calculator.
+    """
+    grid = DirectGrid(lattice=np.eye(3) * 10.0, nr=[16] * 3, full=True)
+    rho = DirectField(grid=grid)
+    rho[:] = 0.05
+    functionals = TotalFunctional(
+        KineticEnergyFunctional=Functional(type='KEDF', name='TFvW'),
+        HARTREE=Functional(type='HARTREE'))
+
+    # no external calculator: always the OF energy
+    calc = EhrenfestCalculator(evaluator=functionals, rho=rho,
+                               dt_elec=0.05, dt_ion=0.5)
+    assert calc._energy(-1.25, None) == -1.25
+
+    # external calculator present: 'auto' takes the external energy
+    calc.qepy_calculator = object()
+    calc._ks = (-7.5, np.zeros((1, 3)))
+    assert calc._energy(-1.25, None) == -7.5
+
+    # ...unless explicitly overridden back to the OF energy
+    calc.energy_from = 'of'
+    assert calc._energy(-1.25, None) == -1.25
+
+    with pytest.raises(ValueError, match="energy_from"):
+        EhrenfestCalculator(evaluator=functionals, rho=rho, dt_elec=0.05,
+                            dt_ion=0.5, energy_from='nonsense')
+
+
+def test_ks_forces_does_not_steal_the_calculator():
+    """ks_forces() must not rebind atoms.calc on the object it is handed.
+
+    It used to, which would silently swap the EhrenfestCalculator out of the
+    running dynamics for the QEpy one.
+    """
+    from ase import Atoms
+    from ase.calculators.emt import EMT
+    from dftpy.td.ehrenfest import ks_forces
+
+    atoms = Atoms('Cu2', positions=[[0, 0, 0], [0, 0, 2.5]], cell=[10] * 3,
+                  pbc=True)
+    sentinel = EMT()
+    atoms.calc = sentinel
+    F = ks_forces(EMT(), atoms)
+    assert atoms.calc is sentinel                 # untouched
+    assert F.shape == (2, 3)

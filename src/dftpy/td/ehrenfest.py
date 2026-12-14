@@ -136,6 +136,22 @@ class EhrenfestCalculator(Calculator):
         ELECTRONS are still propagated orbital-free. Three consequences, all
         real:
 
+        1. The reported energy stays the OF energy while the ions move under KS
+           forces, so ``E_elec + E_ion`` is no longer a conserved quantity and
+           the E3 / ``test_total_energy`` drift checks do not apply. Use it for
+           trajectories, not for energetics.
+        2. It costs one KS SCF per ionic step, which is BOMD cost. If you are
+           paying that, consider whether Kohn-Sham Ehrenfest is what you
+           actually want.
+        3. It does not change the stopping power. S(t) = -integral(rho grad
+           V_proj) . v_hat depends on the density and the projectile only; the
+           host-ion forces never enter it, and in a frozen-ion stopping run
+           they are not even used.
+
+        Where it IS useful: giving the host ions a Kohn-Sham-quality trajectory
+        while keeping cheap orbital-free electron dynamics, and validating the
+        OF forces against KS along a real trajectory rather than at rattled
+        snapshots.
     store_of_forces: bool
         When ``qepy_calculator`` is set, also compute the OF forces each step
         and stash them in ``atoms.info['dftpy_forces_of']``, so the two can be
@@ -157,6 +173,10 @@ class EhrenfestCalculator(Calculator):
                  store_of_forces=True, energy_from='auto', projectile=None,
                  mp=None, **kwargs):
         Calculator.__init__(self, **kwargs)
+        # An external ASE calculator for the ION forces only (typically
+        # QEpyCalculator). The ELECTRONS are still propagated with the
+        # orbital-free functional. See _forces() for the unit trap and the
+        # class docstring for what this does to energy conservation.
         self.qepy_calculator = qepy_calculator
         self.store_of_forces = store_of_forces
         if energy_from not in ('auto', 'of', 'ks'):

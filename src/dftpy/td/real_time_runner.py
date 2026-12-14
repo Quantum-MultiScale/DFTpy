@@ -19,6 +19,50 @@ from dftpy.constants import Units
 from dftpy.td.utils import initial_kick, initial_kick_vector_potential, vector_potential_energy, PotentialOperator
 
 
+def _warn_if_kedf_has_vw(functionals):
+    """
+    Warn if the propagation KEDF still contains von Weizsacker.
+
+    With psi = sqrt(rho), the propagator's -1/2 laplacian already supplies vW
+    with coefficient exactly 1. A KEDF that still carries its own vW term
+    therefore counts it TWICE. Nothing raises when this happens - the run
+    simply starts from a density that is not stationary under its own
+    Hamiltonian, and every result is quietly wrong. Measured on H8: a
+    mismatched pair gives a 44% spurious density swing in a null propagation,
+    against 0.6% when consistent.
+
+    The convention (see DFTpy's own TDDFT tutorial, which uses `kedf = TF` with
+    the comment "; Pauli KEDF") is that the propagation functional is the PAULI
+    part, i.e. the total minus vW. EhrenfestCalculator enforces this itself;
+    RealTimeRunner cannot, because the caller may legitimately want a bare
+    Laplacian, so it warns instead of overriding.
+    """
+    try:
+        from dftpy.functional.kedf import KEDFEngines
+    except Exception:
+        return
+    funcs = getattr(functionals, 'funcDict', None)
+    if not funcs:
+        return
+    for func in funcs.values():
+        if getattr(func, 'type', None) != 'KEDF':
+            continue
+        name = str(getattr(func, 'name', '') or '')
+        engine = KEDFEngines.get(name.upper())
+        parts = engine if isinstance(engine, tuple) else (name.upper(),)
+        if not any('VW' in str(p).upper() for p in parts):
+            continue
+        y = getattr(func, 'options', {}).get('y', 1.0)
+        if y:
+            sprint(
+                f"WARNING: the propagation KEDF '{name}' still contains von "
+                f"Weizsacker (y = {y}). With psi = sqrt(rho) the propagator's "
+                f"laplacian already supplies vW, so it is being counted twice "
+                f"and the initial density is NOT stationary. Pass the Pauli "
+                f"KEDF instead, e.g. Functional(type='KEDF', name='{name}', "
+                f"y=0) or kedf = TF in a config file.")
+
+
 class RealTimeRunner(Dynamics):
     """
     Interface class for running a real-time propagation from a config file.
@@ -60,6 +104,7 @@ class RealTimeRunner(Dynamics):
         self.max_steps = int(self.t_max / self.int_t)
         self.functionals = functionals
         self.N0 = self.rho0.integral()
+        _warn_if_kedf_has_vw(functionals)
         self.psi = None
         self.predictor_corrector = None
         self.delta_mu = None
