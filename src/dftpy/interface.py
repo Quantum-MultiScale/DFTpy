@@ -36,14 +36,20 @@ def ConfigParser(config, ions=None, rhoini=None, pseudo=None, grid=None, mp = No
             format=config["CELL"]["format"],
             names=config["CELL"]["elename"],
             kind = 'all',
+            # Without mp the reader builds its own serial MP, skips the
+            # scatter in io.read and hands back a full-grid field; the grid
+            # below is then distributed, and field2distrib dies trying to put
+            # a (nr,nr,nr) array into this rank's slab.
+            mp = mp,
         )
     else :
         field = None
     lattice = ions.cell
     if config["GRID"]["nr"] is not None:
         nr = np.asarray(config["GRID"]["nr"])
-    elif field is not None and field is not None :
-        nr = field.grid.nr
+    elif field is not None :
+        # nrR, not nr: field is already distributed, so nr is this slab
+        nr = field.grid.nrR
         rhoini = field
     else:
         spacing = config["GRID"]["spacing"] * LEN_CONV["Angstrom"]["Bohr"]

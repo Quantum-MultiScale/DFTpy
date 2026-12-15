@@ -147,8 +147,12 @@ class MP :
     def free(self, comm_free=False):
         if self.is_mpi :
             from dftpy.mpi.mp_mpi4py import fft_saved
-            key = id(self.comm)
-            if key in fft_saved :
+            # A plan is keyed on (id(comm), nr, dtype, decomposition, backend)
+            # since 2026-10-26, so the bare id(comm) this used to pop is never
+            # a key any more and free() quietly freed nothing.  There can be
+            # several plans per communicator now; drop all of them.
+            cid = id(self.comm)
+            for key in [k for k in fft_saved if k[0] == cid] :
                 delfft = fft_saved.pop(key)
                 delfft.destroy()
         if comm_free and self.comm : self.comm.Free()

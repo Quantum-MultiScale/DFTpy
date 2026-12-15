@@ -11,7 +11,19 @@ fft_saved = collections.OrderedDict()
 class MPI4PYFFTRUN :
     def __init__(self, grid, forward = True, backend = None, fft = None, **kwargs):
         if fft is None :
-            fft = get_mpi4py_fft(grid.mp.comm, grid.nrR, decomposition=grid.mp.decomposition, backend=backend, cplx = grid.cplx, **kwargs)
+            # full has to go through as well as cplx.  A grid built with
+            # full=True but cplx=False (LocalPseudo.core_density makes one)
+            # took its local slices from a c2c plan, because grid.local_slice
+            # does pass full down -- but this call did not, so it asked for an
+            # r2c plan and the half-length last axis met the full one:
+            #   could not broadcast (320,40,80) into (320,40,41)
+            # Until 2026-10-26 the plan cache was keyed on id(comm) alone and
+            # returned the c2c plan here regardless of the dtype asked for, so
+            # this line was wrong and worked anyway.  Keying the cache
+            # properly made the latent bug reachable; it is not the cause.
+            fft = get_mpi4py_fft(grid.mp.comm, grid.nrR, decomposition=grid.mp.decomposition,
+                                 backend=backend, cplx = grid.cplx,
+                                 full = kwargs.pop('full', grid.full), **kwargs)
         # self.arr = newDistArray(fft, False, view = True)
         # self.arr_g = newDistArray(fft, True, view = True)
         self.arr = newDistArray(fft, False)
@@ -54,24 +66,35 @@ def get_mpi4py_fft(comm, nr, decomposition = 'Slab', backend = None, grid = None
         dtype = np.float64
 
     global fft_saved
+    # The key has to carry dtype, decomposition and backend, not just the
+    # communicator: a real r2c plan and a complex one for the SAME global
+    # shape have different local slices, and handing one back for the other
+    # makes the pencil transpose fail with "Message truncated". Keying on
+    # id(comm) alone also meant one plan per communicator, so any second
+    # shape evicted the first and the two thrashed.
+    key = (id(comm), tuple(int(n) for n in nr), np.dtype(dtype).str,
+           str(decomposition), str(backend))
     saved = 0
-    item = fft_saved.get(id(comm), None)
+    item = fft_saved.get(key, None)
     if item is not None and item.global_shape() == tuple(nr):
         saved = 1
     saved = comm.allreduce(saved, op=MPI.MIN)
     if saved :
-        fft = fft_saved[id(comm)]
+        fft = fft_saved[key]
     else :
         if decomposition == 'Slab' :
             fft = PFFT(comm, nr, axes=(0, 1, 2), dtype=dtype, grid=(-1,), backend = backend)
         else :
             fft = PFFT(comm, nr, axes=(0, 1, 2), dtype=dtype, backend = backend)
         if len(fft_saved) >= max_saved :
-            for key in fft_saved :
-                delfft = fft_saved.pop(key)
+            # NOT `for key in ...`: that rebinds the key this plan is about to
+            # be stored under, so every plan after the tenth overwrote the one
+            # just evicted.
+            for oldest in fft_saved :
+                delfft = fft_saved.pop(oldest)
                 delfft.destroy()
                 break
-        fft_saved[id(comm)] = fft
+        fft_saved[key] = fft
     return fft
 
 def mpi_fft(grid, **kwargs):
