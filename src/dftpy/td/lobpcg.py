@@ -1,12 +1,6 @@
 import numpy as np
 
-
-def dot_global(x, y, mp):
-    return mp.vsum(np.vdot(x, y))
-
-
-def norm_global(x, mp):
-    return float(np.sqrt(dot_global(x, x, mp).real))
+from dftpy.td.mpi_reduce import dot_global, norm_global
 
 
 def stack_vectors(vectors):
@@ -181,13 +175,22 @@ def lobpcg(
     matvec_block=None,
     preconditioner=None,
     residual_guard_factor=5.0,
-    keep_best_vectors=False,
+    max_restarts=3,
 ):
     """
     Small distributed LOBPCG eigensolver.
 
     Each vector is the local piece of a global vector. ``matvec`` maps a local
     piece to the local piece of A*v. Dot products are MPI allreduces.
+
+    The best block seen is always kept, because the restart guard has nothing
+    to fall back on without it: a run that spikes and is then left on the
+    spiked vectors cannot recover, and every exit here would hand back whatever
+    the last iteration happened to hold.  That is what job 5952154 did -- it
+    reached 5.18e-07, spiked to 6.36e-01, and sat at that value for 56
+    iterations and 20 h before returning those vectors as if they were
+    orbitals.  The cost of keeping them is two extra blocks, 5.8 GiB for the
+    255 states of Ag309 in a 10 Ha reduced basis, against a 332 GB run.
     """
     diagonal = np.asarray(diagonal, dtype=np.float64)
     block_size = block_size or max(2 * numeig, numeig + 4)
@@ -214,6 +217,24 @@ def lobpcg(
     best_theta = None
     best_X = None
     best_AX = None
+    restarts = 0
+
+    def best_result():
+        """The best block seen, with its residuals recomputed."""
+        R_best = [best_AX[i] - best_theta[i] * best_X[i] for i in range(numeig)]
+        return (best_theta[:numeig], best_X[:numeig],
+                list(norms_global(R_best, mp)))
+
+    def finish(theta, X, residuals):
+        """Hand back numeig vectors, preferring the best ones seen.
+
+        Every exit short of convergence goes through here, so no caller is
+        handed vectors worse than ones the iteration already had, and so that
+        all of them return numeig vectors rather than the whole block.
+        """
+        if best_theta is not None and best_max_residual < max(residuals[:numeig]):
+            return best_result()
+        return theta[:numeig], X[:numeig], residuals[:numeig]
 
     for iteration in range(maxiter):
         theta, X, AX, _ = rayleigh_ritz(X, AX, block_size, mp)
@@ -225,24 +246,41 @@ def lobpcg(
 
         if max_requested_residual < best_max_residual:
             best_max_residual = max_requested_residual
-            if keep_best_vectors:
-                best_theta = theta.copy()
-                best_X = [x.copy() for x in X]
-                best_AX = [ax.copy() for ax in AX]
+            best_theta = theta.copy()
+            best_X = [x.copy() for x in X]
+            best_AX = [ax.copy() for ax in AX]
+            restarts = 0
         elif max_requested_residual > residual_guard_factor * best_max_residual:
+            # best_theta is set here by construction: the guard cannot fire
+            # until best_max_residual is finite, and only the branch above
+            # makes it finite.
+            restarts += 1
             if mp.is_root:
                 print(
-                    f"LOBPCG restart: residual grew from {best_max_residual:.3e} "
-                    f"to {max_requested_residual:.3e}",
+                    f"LOBPCG restart {restarts}/{max_restarts}: residual grew "
+                    f"from {best_max_residual:.3e} to "
+                    f"{max_requested_residual:.3e}",
                     flush=True,
                 )
-            if keep_best_vectors and best_theta is not None:
-                theta = best_theta.copy()
-                X = [x.copy() for x in best_X]
-                AX = [ax.copy() for ax in best_AX]
+            if restarts > max_restarts:
+                if mp.is_root:
+                    print(
+                        "LOBPCG: restarting is not helping, stopping with the "
+                        f"best block found, max residual {best_max_residual:.3e}",
+                        flush=True,
+                    )
+                return best_result()
+            # Go back to the best block and drop the search direction, which is
+            # where the spike comes from -- P going linearly dependent against
+            # X.  damping is deliberately left alone: block_orthonormalize
+            # renormalises W, so scaling W_raw cannot move the search direction
+            # at all, and shrinking it only drives the Gram matrix under svqb's
+            # keep threshold until W collapses and the solver exits early.
+            theta = best_theta.copy()
+            X = [x.copy() for x in best_X]
+            AX = [ax.copy() for ax in best_AX]
             P = []
             AP = []
-            damping *= 0.5
             R = [AX[i] - theta[i] * X[i] for i in range(block_size)]
             residuals = list(norms_global(R, mp))
             requested_residuals = residuals[:numeig]
@@ -280,7 +318,9 @@ def lobpcg(
 
         W = block_orthonormalize(W_raw, mp, basis=X + P, max_vectors=block_size)
         if not W:
-            return theta, X, residuals
+            if mp.is_root:
+                print("LOBPCG: no independent search directions left", flush=True)
+            return finish(theta, X, residuals)
 
         AW = apply_matvecs(matvec, W, matvec_block)
         if P and len(X) + len(W) + len(P) > max_subspace:
@@ -290,7 +330,9 @@ def lobpcg(
         AV_candidates = AX + AW + AP
         S, transform = svqb(V_candidates, mp, max_vectors=max_subspace)
         if not S:
-            return theta, X, residuals
+            if mp.is_root:
+                print("LOBPCG: subspace collapsed", flush=True)
+            return finish(theta, X, residuals)
         AS = unstack_vectors(stack_vectors(AV_candidates) @ transform)
 
         theta, Xnew, AXnew, coeffs = rayleigh_ritz(S, AS, block_size, mp)
@@ -310,9 +352,4 @@ def lobpcg(
         )
         X, AX = Xnew, AXnew
 
-    if keep_best_vectors and best_theta is not None and best_max_residual < max(residuals[:numeig]):
-        return best_theta[:numeig], best_X[:numeig], list(norms_global(
-            [best_AX[i] - best_theta[i] * best_X[i] for i in range(numeig)], mp
-        ))
-
-    return theta[:numeig], X[:numeig], residuals[:numeig]
+    return finish(theta, X, residuals)

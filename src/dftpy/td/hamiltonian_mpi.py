@@ -6,51 +6,15 @@ from dftpy.field import DirectField, ReciprocalField
 from dftpy.grid import DirectGrid
 from dftpy.time_data import timer
 from dftpy.td.lobpcg import lobpcg as lobpcg_solver
+from dftpy.td.hamiltonian import ReducedReciprocalBasis
 from dftpy.td.lobpcg import lowest_diagonal_guesses
+from dftpy.td.mpi_reduce import dot_global, norm_global
 from dftpy.td.operator import Operator
 
 
-class DistributedReducedReciprocalBasis:
-    """Local part of the plane-wave basis 0.5 * |G|^2 <= ecut."""
-
-    def __init__(self, reci_grid, ecut):
-        if ecut is None or ecut <= 0.0:
-            raise ValueError("ecut must be a positive number.")
-
-        self.reci_grid = reci_grid
-        self.mp = reci_grid.mp
-
-        kinetic = 0.5 * np.asarray(reci_grid.gg)
-        self.mask = kinetic <= ecut
-        self.kinetic = kinetic[self.mask].astype(np.float64)
-        self.gg = np.asarray(reci_grid.gg)[self.mask].astype(np.float64)
-
-        self.local_npw = int(self.kinetic.size)
-        self.npw = int(self.mp.vsum(self.local_npw))
-
-    def expand(self, coeff_local):
-        """Put local reduced coefficients back on the local reciprocal FFT grid."""
-        full = np.zeros(self.reci_grid.nr, dtype=np.complex128)
-        full[self.mask] = coeff_local
-        return full
-
-    def expand_block(self, coeffs_local):
-        """Put a block of local reduced coefficients back on the reciprocal FFT grid."""
-        coeffs_local = np.asarray(coeffs_local, dtype=np.complex128)
-        full = np.zeros((coeffs_local.shape[0], *self.reci_grid.nr), dtype=np.complex128)
-        full[:, self.mask] = coeffs_local
-        return full
-
-    def project(self, field_g):
-        """Project the local reciprocal FFT grid onto the local reduced basis."""
-        return np.asarray(field_g)[self.mask].astype(np.complex128, copy=False)
-
-    def project_block(self, field_g):
-        """Project a rank>1 reciprocal FFT field onto the local reduced basis."""
-        data = np.asarray(field_g)
-        if data.ndim == 3:
-            return data[self.mask][None, :].astype(np.complex128, copy=False)
-        return data[:, self.mask].astype(np.complex128, copy=False)
+# the reduced basis is not MPI-specific: it reads reci_grid.mp either way,
+# so this is hamiltonian.ReducedReciprocalBasis under its old name
+DistributedReducedReciprocalBasis = ReducedReciprocalBasis
 
 
 class HamiltonianMPI(Operator):
@@ -170,21 +134,12 @@ class HamiltonianMPI(Operator):
             result.extend(hblock[i].copy() for i in range(hblock.shape[0]))
         return result
 
-    @staticmethod
-    def dot_global(x_local, y_local, mp):
-        local = np.vdot(x_local, y_local)
-        return mp.vsum(local)
-
-    @classmethod
-    def norm_global(cls, x_local, mp):
-        return float(np.sqrt(cls.dot_global(x_local, x_local, mp).real))
-
     @classmethod
     def orthonormalize(cls, v_local, vectors, mp, tol=1.0e-12):
         v_local = np.asarray(v_local, dtype=np.complex128).copy()
         for q_local in vectors:
-            v_local -= cls.dot_global(q_local, v_local, mp) * q_local
-        norm = cls.norm_global(v_local, mp)
+            v_local -= dot_global(q_local, v_local, mp) * q_local
+        norm = norm_global(v_local, mp)
         if norm < tol:
             return None
         return v_local / norm
@@ -239,13 +194,13 @@ class HamiltonianMPI(Operator):
         for _ in range(ntrials):
             x = rng.normal(size=basis.local_npw) + 1j * rng.normal(size=basis.local_npw)
             y = rng.normal(size=basis.local_npw) + 1j * rng.normal(size=basis.local_npw)
-            x /= self.norm_global(x, mp)
-            y /= self.norm_global(y, mp)
+            x /= norm_global(x, mp)
+            y /= norm_global(y, mp)
 
             hx = self.reduced_reciprocal_matvec(x, basis, sigma=sigma)
             hy = self.reduced_reciprocal_matvec(y, basis, sigma=sigma)
-            lhs = self.dot_global(x, hy, mp)
-            rhs = self.dot_global(hx, y, mp)
+            lhs = dot_global(x, hy, mp)
+            rhs = dot_global(hx, y, mp)
             diff = lhs - rhs
             scale = max(abs(lhs), abs(rhs), 1.0)
             results.append(

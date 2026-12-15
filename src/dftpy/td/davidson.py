@@ -1,12 +1,7 @@
 import numpy as np
 
-
-def dot_global(x, y, mp):
-    return mp.vsum(np.vdot(x, y))
-
-
-def norm_global(x, mp):
-    return float(np.sqrt(dot_global(x, x, mp).real))
+from dftpy.td.lobpcg import lowest_diagonal_guesses
+from dftpy.td.mpi_reduce import dot_global, norm_global
 
 
 def orthonormalize(v, basis, mp, tol=1.0e-12):
@@ -26,27 +21,6 @@ def combine(coeffs, vectors):
     for c, v in zip(coeffs, vectors):
         out += c * v
     return out
-
-
-def lowest_diagonal_guesses(diagonal, nvec, mp):
-    """Distributed unit vectors at the globally lowest diagonal entries."""
-    if mp.is_mpi:
-        gathered = mp.comm.allgather(np.asarray(diagonal))
-    else:
-        gathered = [np.asarray(diagonal)]
-
-    modes = []
-    for rank, diag in enumerate(gathered):
-        modes.extend((float(value), rank, idx) for idx, value in enumerate(diag))
-    modes = sorted(modes)[:nvec]
-
-    guesses = []
-    for _, owner, idx in modes:
-        guess = np.zeros_like(diagonal, dtype=np.complex128)
-        if mp.rank == owner:
-            guess[idx] = 1.0
-        guesses.append(guess)
-    return guesses
 
 
 def davidson(
