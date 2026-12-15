@@ -1,3 +1,10 @@
+"""
+Entry points for the ``[JOB] task`` values that :mod:`dftpy.td` implements.
+
+Each runner here is a thin wrapper that turns a config into the class doing
+the work. ``task = Lanczos`` reaches ``LanczosRunner``, which hands over to
+:mod:`dftpy.td.lanczos_runner`.
+"""
 import os
 import os.path
 
@@ -66,39 +73,43 @@ def DiagonalizeRunner(config, field, ions, E_v_Evaluator):
     for i in range(len(eigs)):
         io.write('{0:s}/psi{1:d}.xsf'.format(direct_to_psi, i), ions, psi_list[i])
 
-def StoppingPowerRunner(config, rho0, E_v_Evaluator):
+def LanczosRunner(config, rho0, ions=None, E_v_Evaluator=None):
     """
-    Electronic stopping power: fly a charged projectile through the system.
+    Lanczos linear response for orbital-free TDDFT.
 
-    Entry point for ``task = Stopping``. Thin wrapper around
-    :class:`dftpy.td.stopping_runner.StoppingRunner`, which subclasses
-    :class:`dftpy.td.real_time_runner.RealTimeRunner` and adds the projectile.
+    Entry point for ``task = Lanczos``. Thin wrapper around
+    :class:`dftpy.td.lanczos_runner.LanczosRunner`, which builds the same
+    Hamiltonian a real-time run would propagate in and returns the whole
+    dipole spectrum as sticks, with no excited state ever formed.
 
-    The projectile is defined by the ``[PROJECTILE]`` config section. Ions are
-    held frozen: this is the ELECTRONIC stopping power, so the energy must go
-    into the electrons rather than into recoiling ions.
+    Driven by the ``[LANCZOS]`` config section. ``rho0`` must be a CONVERGED
+    ground-state density - this task does not optimize it, and an unconverged
+    one is not a stationary state of its own Hamiltonian.
 
     Parameters
     ----------
     config: dict
-        Needs [TD], [PROPAGATOR] and [PROJECTILE].
+        Needs [LANCZOS] and [TD] outfile; [KEDF2] for ``route = nonlocal``.
     rho0: DirectField
-        Converged ground-state density of the host system.
+        Converged ground-state density.
+    ions: Ions
+        Only used by ``d_block``, which puts oscillators on the atoms.
     E_v_Evaluator: AbstractFunctional
-        Total functional.
+        Total functional. Its KEDF must be the PAULI part: with
+        psi = sqrt(rho) the laplacian in the Hamiltonian supplies von
+        Weizsacker, so a KEDF carrying its own vW counts it twice.
 
     Returns
     -------
-    StoppingRunner
-        The runner, so ``.stopping_power_average`` and ``.stopping_history``
-        remain accessible after the run.
+    LanczosRunner
+        The runner, so ``.results`` and ``.lz`` stay accessible afterwards.
     """
-    from dftpy.td.stopping_runner import StoppingRunner
+    from dftpy.td.lanczos_runner import LanczosRunner as _LanczosRunner
 
-    runner = StoppingRunner.from_config(config, rho0, E_v_Evaluator)
-    sprint('Start stopping power propagation.')
+    runner = _LanczosRunner.from_config(config, rho0, ions, E_v_Evaluator)
+    sprint('Start Lanczos linear response.')
     runner()
-    sprint('Stopping power propagation done.')
+    sprint('Lanczos linear response done.')
     return runner
 
 
@@ -118,7 +129,7 @@ def EhrenfestRunner(config, ions, rho0, E_v_Evaluator):
     Parameters
     ----------
     config: dict
-        Needs [EHRENFEST]; [PROJECTILE] is optional (a projectile with mobile ions).
+        Needs [EHRENFEST].
     ions: Ions
         The ionic configuration.
     rho0: DirectField

@@ -107,6 +107,11 @@ def format_direction(expression):
         return int(expression)
 
 
+def format_dirlist(expression):
+    """A list of directions: "0 1 2", "x y z" or a comma-separated mixture."""
+    return [format_direction(item) for item in expression.replace(',', ' ').split()]
+
+
 def format_cdict(expression):
     vk = ast.literal_eval(expression)
     return OrderedDict((v.capitalize(), k) for v, k in vk.items())
@@ -169,6 +174,7 @@ class ConfigEntry(object):
             "cstrlist": format_cstrlist,
             "lstrlist": format_lstrlist,
             "direction": format_direction,
+            "dirlist": format_dirlist,
             "cdict": format_cdict,
             "cfdict": format_cfdict,
             "cidict": format_cidict,

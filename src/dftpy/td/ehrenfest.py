@@ -127,9 +127,9 @@ class EhrenfestCalculator(Calculator):
     norm_tol: float
         Warn once if the electron number drifts by more than this (relative).
         Drift is the most sensitive indicator of propagator trouble.
-    projectile: Projectile, optional
-        A charge flying through the system, for stopping-power runs with mobile
-        ions. See :mod:`dftpy.td.projectile`.
+    projectile: optional
+        Any object with a ``potential(grid, t)`` method, added to the effective
+        potential at every step. Used for a charge flying through the system.
     qepy_calculator: ase Calculator, optional
         Take the ION forces from this calculator instead of from the OF
         functional - typically ``QEpyCalculator``, i.e. Kohn-Sham forces. The
@@ -243,23 +243,21 @@ class EhrenfestCalculator(Calculator):
     @classmethod
     def from_config(cls, config, rho, evaluator, projectile=None, **kwargs):
         """
-        Build from a DFTpy config, mirroring :meth:`Projectile.from_config`.
+        Build from a DFTpy config.
 
         Reads the two time steps from ``[EHRENFEST]``; ``nsub`` is still derived
-        and checked in ``__init__``. A projectile is picked up from
-        ``[PROJECTILE]`` only when the task asks for one, so ordinary Ehrenfest
-        MD does not silently acquire a charge flying through it.
+        and checked in ``__init__``.
 
         Parameters
         ----------
         config: dict
-            Needs [EHRENFEST]; [PROJECTILE] is optional.
+            Needs [EHRENFEST].
         rho: DirectField
             Converged ground-state density at the initial ion positions.
         evaluator: TotalFunctional
             Total functional. NOTE: its KEDF is modified in place (vW removed).
-        projectile: Projectile, optional
-            Overrides the [PROJECTILE] section.
+        projectile: optional
+            External moving potential; see ``__init__``.
         **kwargs
             Passed through to ``__init__`` (max_pc, tol_pc, norm_tol, ...).
 
@@ -268,10 +266,6 @@ class EhrenfestCalculator(Calculator):
         EhrenfestCalculator
         """
         c = config["EHRENFEST"]
-        if projectile is None and "Stopping" in config.get("JOB", {}).get("task", ""):
-            from dftpy.td.projectile import Projectile
-            projectile = Projectile.from_config(
-                config, np.diag(np.asarray(rho.grid.lattice)))
         return cls(evaluator=evaluator, rho=rho,
                    dt_elec=c["dt_elec"], dt_ion=c["dt_ion"],
                    projectile=projectile, **kwargs)
