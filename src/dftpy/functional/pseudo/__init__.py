@@ -435,7 +435,7 @@ class LocalPseudo(AbstractLocalPseudo):
         for i in range(3):
             for j in range(i, 3):
                 den = (g[i] * g[j]) * potrhodd
-                stress[i,j] -= den[mask].sum().real / grid.volume * 2.0
+                stress[i,j] -= grid.mp.asum(den[mask]).real / grid.volume * 2.0
                 stress[j, i] = stress[i, j]
         return stress / grid.volume
 
@@ -585,7 +585,7 @@ class LocalPseudo(AbstractLocalPseudo):
                 # den = (g[i]*g[j])[np.newaxis] * rhoGV_q
                 # stress[i, j] = (np.einsum('ijk->', den)).real / rho.grid.volume
                 den = (g[i][mask] * g[j][mask]) * rhoGV_q[mask]
-                stress[i, j] = stress[j, i] = -(np.einsum("i->", den)).real / self.grid.volume * 2.0
+                stress[i, j] = stress[j, i] = -self.grid.mp.asum(den).real / self.grid.volume * 2.0
                 if i == j:
                     stress[i, j] -= energy
         stress /= self.grid.volume
@@ -638,8 +638,8 @@ class LocalPseudo(AbstractLocalPseudo):
         Barray = np.conjugate(Barray)
         denG = rhoG * Barray
         nrR = self.grid.nrR
-        # cell_inv = np.linalg.inv(self.ions.positions[0].cell.lattice)
-        cell_inv = reciprocal_grid.lattice.T / 2 / np.pi
+        # r = s @ cell; reciprocal lattice / (2*pi) is cell^{-T}.
+        cell_inv_T = reciprocal_grid.lattice / (2 * np.pi)
         Forces = np.zeros((self.ions.nat, 3))
         ixyzA = np.mgrid[: self.BsplineOrder, : self.BsplineOrder, : self.BsplineOrder].reshape((3, -1))
         Q_derivativeA = np.zeros((3, self.BsplineOrder * self.BsplineOrder * self.BsplineOrder))
@@ -670,7 +670,7 @@ class LocalPseudo(AbstractLocalPseudo):
                     ).reshape(-1)
                     l123A = np.mod(1 + np.floor(Up).astype(np.int32).reshape((3, 1)) - ixyzA, nrR.reshape((3, 1)))
                     mask = self.Bspline.get_Qarray_mask(l123A)
-                    Forces[i] = -np.sum(np.matmul(Q_derivativeA.T, cell_inv)[mask] * rhoPB[
+                    Forces[i] = -np.sum(np.matmul(Q_derivativeA.T, cell_inv_T)[mask] * rhoPB[
                                                                                          l123A[0][mask], l123A[1][mask],
                                                                                          l123A[2][mask]][:, np.newaxis],
                                         axis=0)
@@ -711,7 +711,7 @@ class LocalPseudo(AbstractLocalPseudo):
             for i in range(3):
                 for j in range(i, 3):
                     den = (g[i][mask] * g[j][mask]) * rhoGBV[mask] * invq[mask]
-                    stress[i, j] -= (np.einsum("i->", den)).real / self.grid.volume ** 2
+                    stress[i, j] -= self.grid.mp.asum(den).real / self.grid.volume ** 2
         stress *= 2.0 * self.grid.nnrR
         for i in range(3):
             for j in range(i, 3):
