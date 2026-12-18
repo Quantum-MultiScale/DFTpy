@@ -1,6 +1,10 @@
 # Collection of local and semilocal functional
 
+from functools import lru_cache
+
 import numpy as np
+from scipy.interpolate import CubicHermiteSpline
+from scipy.special import expit, roots_legendre
 
 from dftpy.functional.functional_output import FunctionalOutput
 from dftpy.math_utils import PowerInt
@@ -77,26 +81,117 @@ def TF(rho, x=1.0, calcType={"E", "V"}, split=False, **kwargs):
         OutFunctional.v2rho2 = v2rho2 * x
     return OutFunctional
 
+
 @timer()
-def TTF(rho, x=1.0, calcType={"E", "V"}, temperature=1E-3, temperature0 = None, **kwargs):
-    OutFunctional = FunctionalOutput(name="TTF")
-    if "D" in calcType:
-        raise AttributeError("Sorry TTF not support energy density")
+def TTF(rho, x=1.0, calcType={"E", "V"}, temperature=1E-3, temperature0=None, **kwargs):
+    """Thermal correction to TF. Temperatures are k_B T in Hartree."""
+    out = FunctionalOutput(name="TTF")
+    if temperature0 is not None:
+        # Keep the explicitly requested legacy approximation for reproducibility.
+        if "D" in calcType:
+            raise AttributeError("temperature0 does not support energy density")
+        if "E" in calcType:
+            out.energy = TemperatureTFEnergy_old(rho, temperature0) * x
+        if "V" in calcType:
+            out.potential = _legacy_temperature_tf_potential(rho, temperature0) * x
+        return out
 
-    if temperature0 is not None :
-        temperature = temperature0
-
-    if "E" in calcType :
-        if temperature0 is not None :
-            OutFunctional.energy = TemperatureTFEnergy_old(rho, temperature)*x
-        else :
-            OutFunctional.energy = TemperatureTFEnergy(rho, temperature)*x
+    if "E" in calcType or "D" in calcType:
+        density = TemperatureTFEnergyDensity(rho, temperature) * x
+        out.energy = density.integral()
+        if "D" in calcType:
+            out.energydensity = density
     if "V" in calcType:
-        OutFunctional.potential = TemperatureTFPotential(rho, temperature)*x
-    return OutFunctional
+        out.potential = TemperatureTFPotential(rho, temperature) * x
+    return out
+
+
+@lru_cache(maxsize=1)
+def _thermal_tf_table():
+    """Invert the ideal-gas density once for all temperatures.
+
+    Write z = n (2 pi / T)**(3/2) / 2 and y = log(z). Tabulate the
+    dimensionless free-energy correction h = (f_T - f_0)/(n T).
+    The slope follows from df_T/dn = mu, so h + dh/dy = (mu - E_F)/T.
+    """
+    eta = np.r_[np.linspace(-18., 20., 1901), np.geomspace(20., 160., 601)[1:]]
+    # p = k/sqrt(2T). Below the quadrature interval the occupation is
+    # one to machine precision. Above it the occupation is negligible.
+    nodes, weights = roots_legendre(320)
+    lo = np.sqrt(np.maximum(eta - 40., 0.))
+    half = (np.sqrt(eta + 40.) - lo) / 2
+    p = lo[:, None] + half[:, None] * (1 + nodes)
+    p2 = p**2
+    integrand = weights * p2 * expit(eta[:, None] - p2)
+    i2 = lo**3 / 3 + half * integrand.sum(axis=1)
+    i4 = lo**5 / 5 + half * (integrand * p2).sum(axis=1)
+
+    y = np.log(4 * i2 / np.sqrt(np.pi))
+    ef = (3 * i2)**(2/3)  # E_F / T
+    pressure = 2 * i4 / (3 * i2)  # P / (n T)
+    h = eta - pressure - 0.6 * ef
+    slope = pressure - 0.4 * ef
+    # Join the asymptotic forms with matching values and first derivatives.
+    h[0], slope[0] = _dilute(y[0])
+    h[-1], slope[-1] = _degenerate(y[-1])
+    return CubicHermiteSpline(y, h, slope, extrapolate=False)
+
+
+def _dilute(y):
+    """Classical limit plus the first Fermi virial correction."""
+    ef = (3 * np.sqrt(np.pi) / 4)**(2/3) * np.exp(2*y/3)
+    virial = np.exp(y) / 2**2.5
+    return y - 1 + virial - 0.6 * ef, 1 + virial - 0.4 * ef
+
+
+def _degenerate(y):
+    """Sommerfeld limit, avoiding subtraction of two large cold terms."""
+    theta = (4 / (3 * np.sqrt(np.pi)))**(2/3) * np.exp(-2*y/3)
+    linear = -np.pi**2 / 4 * theta
+    cubic = np.pi**4 / 80 * theta**3
+    return linear + cubic, -2/3 * linear - 2 * cubic
+
+
+def _thermal_tf(rho, temperature, potential):
+    if not np.isfinite(temperature) or temperature < 0:
+        raise ValueError("Temperature must be finite and nonnegative")
+    if temperature == 0:
+        return np.zeros_like(rho)
+
+    # Regularize log(0) only for the potential. The vacuum energy is zero.
+    n = np.asarray(rho, dtype=float)
+    y = (np.log(np.maximum(n, np.finfo(float).tiny))
+         + 1.5 * (np.log(2*np.pi) - np.log(temperature)) - np.log(2.))
+    table = _thermal_tf_table()
+    result = table(y)
+    if potential:
+        result += table(y, 1)
+    for mask, limit in ((y < table.x[0], _dilute), (y > table.x[-1], _degenerate)):
+        if mask.any():
+            h, slope = limit(y[mask])
+            result[mask] = h + slope if potential else h
+    result *= temperature
+    if not potential:
+        result *= np.maximum(n, 0.)
+    return DirectField(grid=rho.grid, griddata_3d=result)
 
 
 def TemperatureTFPotential(rho: DirectField, temperature: float) -> DirectField:
+    """Return mu(n,T) - E_F(n), the thermal correction to the TF potential."""
+    return _thermal_tf(rho, temperature, potential=True)
+
+
+def TemperatureTFEnergyDensity(rho: DirectField, temperature: float) -> DirectField:
+    """Return f_T(n) - f_0(n), with f_T(0) = 0."""
+    return _thermal_tf(rho, temperature, potential=False)
+
+
+def TemperatureTFEnergy(rho: DirectField, temperature: float) -> float:
+    """Return the thermal correction to the TF Helmholtz free energy."""
+    return TemperatureTFEnergyDensity(rho, temperature).integral()
+
+
+def _legacy_temperature_tf_potential(rho: DirectField, temperature: float) -> DirectField:
     '''
     Temperature dependent Thomas-Fermi potential
     Parameters
@@ -133,50 +228,6 @@ def TemperatureTFPotential(rho: DirectField, temperature: float) -> DirectField:
     return potential
 
 
-def TemperatureTFEnergy(rho: DirectField, temperature: float) -> float:
-    '''
-    Temperature dependent Thomas-Fermi energy
-    Parameters
-    ----------
-    rho
-    temperature: in Hartree
-
-    Returns
-    -------
-
-    '''
-    v_tf = ThomasFermiPotential(rho)
-    ene_den_tf = ThomasFermiEnergyDensity(rho)
-    theta = temperature / v_tf
-    theta_cut = 1.36
-    a = [
-        0.016,
-        -0.957 * 3,
-        -0.293 * -3,
-        -0.209
-    ]
-    c = 0.752252778063675
-    factor = (3.0 / 10.0) * (5.0 / 3.0) * (3.0 * np.pi ** 2) ** (2.0 / 3.0)
-    k = temperature / factor
-    mask = theta >= theta_cut
-    ene_den = np.zeros_like(theta)
-    temp = rho.copy()
-    for i in range(4):
-        ene_den += a[i] * temp
-        temp *= theta
-    ene_den *= temperature
-
-    temp = 1.0 / PowerInt(theta, 3, 2)
-    ene_den[mask] = (-2.0 * rho[mask] + 2 ** 1.5 * k ** 1.5 * np.arctanh(c * temp[mask] / 2 ** 1.5) / c + rho[
-        mask] * np.log(1.0 + c / 2 ** 1.5 * temp[mask]) + rho[mask] * np.log(c * temp[mask]) + 2 ** 0.5 * k * np.sqrt(
-        theta[mask]) * PowerInt(rho, 1, 3)[mask] * np.log(
-        8.0 * k ** 3.0 - c ** 2.0 * PowerInt(rho, 2)[mask]) / c) * temperature - ene_den_tf[mask]
-
-    energy = ene_den.integral()
-
-    return energy
-
-
 def TemperatureTFEnergy_old(rho: DirectField, temperature: float) -> float:
     '''
     Temperature dependent Thomas-Fermi energy
@@ -191,7 +242,7 @@ def TemperatureTFEnergy_old(rho: DirectField, temperature: float) -> float:
     '''
     v_tf = ThomasFermiPotential(rho)
     theta = temperature / v_tf
-    v_tf_t = TemperatureTFPotential(rho, temperature)+v_tf
+    v_tf_t = _legacy_temperature_tf_potential(rho, temperature)+v_tf
     ene_den = v_tf_t * rho
     ene_den += -2 * np.sqrt(2) / 3 / np.pi ** 2 * temperature ** 2.5 / PowerInt(theta, 5, 2) * np.sqrt(
         0.16 + PowerInt(theta, 2)) / (1.0 - 0.14 * (np.exp(-theta) - np.exp(-3.68 * theta)))

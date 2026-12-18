@@ -32,6 +32,9 @@ class Hamiltonian(Operator):
         self.full = full
         self.v = v
         self.A = A
+        # Gaussian width of the kinetic operator. 0 matches the unsmeared
+        # ground-state von Weizsäcker potential. The historical default is 0.025.
+        self.kinetic_sigma = 0.025
 
     @property
     def v(self):
@@ -67,7 +70,7 @@ class Hamiltonian(Operator):
             self.a_field = DirectField(self.grid, rank=3, griddata_3d=np.asarray(
                 [self._A[0] * ones, self._A[1] * ones, self._A[2] * ones]) / SPEED_OF_LIGHT)
 
-    def __call__(self, psi, force_real=None, sigma=0.025):
+    def __call__(self, psi, force_real=None, sigma=None):
         """
         Performs the Hamiltonian operation on psi.
 
@@ -78,8 +81,8 @@ class Hamiltonian(Operator):
         force_real: None or bool
             Determines the force_real flag for inverse FFT. If set to None, the flag will be determined base on
             whether psi is real or complex.
-        sigma: float
-            The smearing factor for gradient.
+        sigma: float or None
+            Smearing of the kinetic operator. None uses ``self.kinetic_sigma``.
 
         Returns
         -------
@@ -87,6 +90,8 @@ class Hamiltonian(Operator):
         The result
 
         """
+        if sigma is None:
+            sigma = self.kinetic_sigma
         if isinstance(psi, DirectField):
             if force_real is None:
                 if np.isrealobj(psi):

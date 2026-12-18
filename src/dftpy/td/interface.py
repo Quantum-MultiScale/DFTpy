@@ -48,6 +48,63 @@ def CasidaRunner(config, rho0, E_v_Evaluator):
     #        with open('{0:s}/x_minus_y{1:d}',format(ev_path, i), 'w') as fw:
 
 
+def stopping_propagation_functional(config, gs_evaluator):
+    """Named ``[KEDF]`` for the real-time step.
+
+    An OESCF ground state leaves only von Weizsäcker on ``gs_evaluator``.
+    """
+    from dftpy.constants import ENERGY_CONV
+    from dftpy.functional import Functional, TotalFunctional
+
+    parts = {
+        key: func
+        for key, func in gs_evaluator.funcDict.items()
+        if getattr(func, "type", None) != "KEDF"
+    }
+    kedf_config = config["KEDF"].copy()
+    for key in ("temperature", "temperature0"):
+        if kedf_config.get(key):
+            kedf_config[key] = float(kedf_config[key]) * ENERGY_CONV["eV"]["Hartree"]
+    parts["KineticEnergyFunctional"] = Functional(
+        type="KEDF", name=kedf_config["kedf"], **kedf_config)
+    return TotalFunctional(**parts)
+
+
+def config_for_ground_state(config):
+    """Same config, with ``Optdensity`` included so the density is optimized."""
+    task = config["JOB"]["task"]
+    if "Optdensity" in task:
+        return config
+    new = dict(config)
+    job = dict(config["JOB"])
+    job["task"] = f"{task} Optdensity"
+    new["JOB"] = job
+    return new
+
+
+def DSFRunner(config, rho0, E_v_Evaluator):
+    """Ground-state density in, raw delta rho_q(t) binaries out."""
+    from dftpy.td.dsf_runner import DSFRunner as _DSFRunner
+
+    runner = _DSFRunner.from_config(config, rho0, E_v_Evaluator)
+    sprint("Start dynamic structure factor.")
+    runner()
+    sprint("Dynamic structure factor done.")
+    return runner
+
+
+def StoppingPowerRunner(config, rho0, E_v_Evaluator, ions=None):
+    """Fly the ``[PROJECTILE]`` through a ground-state density."""
+    from dftpy.td.stopping_runner import StoppingRunner
+
+    runner = StoppingRunner.from_config(
+        config, rho0, E_v_Evaluator, ions=ions)
+    sprint('Start stopping power propagation.')
+    runner()
+    sprint('Stopping power propagation done.')
+    return runner
+
+
 def DiagonalizeRunner(config, field, ions, E_v_Evaluator):
     numeig = config["CASIDA"]["numeig"]
     eigfile = config["TD"]["outfile"]

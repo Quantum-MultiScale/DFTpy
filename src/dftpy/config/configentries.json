@@ -8,7 +8,7 @@
       "type": "cstr",
       "default": "Optdensity",
       "comment": "The task to be performed.",
-      "options": "Optdensity, Calculation, Propagate, Casida, Diagonalize, Inversion"
+      "options": "Optdensity, Calculation, Propagate, Casida, Diagonalize, Inversion, Stopping, DSF"
     },
     "calctype": {
       "type": "cstrlist",
@@ -760,6 +760,87 @@
     "z_split": {
       "type": "float",
       "default": 0
+    },
+    "dsf_active": {
+      "type": "bool",
+      "default": false,
+      "comment": "Enable dynamic structure factor recording (DSFRunner only)."
+    },
+    "dsf_output": {
+      "type": "str",
+      "default": "",
+      "comment": "Optional legacy .npz path; default writes dsf_*_out text + dsf.meta.json."
+    },
+    "dsf_temperature": {
+      "type": "float",
+      "default": 0.002,
+      "comment": "Electronic temperature T (Hartree) for fluctuation-dissipation S(omega)."
+    },
+    "dsf_v0": {
+      "type": "float",
+      "default": 1E-4,
+      "comment": "Scalar perturbation amplitude v0 (Hartree) for cos(q·r)*g(t)."
+    },
+    "dsf_tw": {
+      "type": "float",
+      "default": 0.2,
+      "comment": "Gaussian width tw (a.u. time) for g(t)."
+    },
+    "dsf_t0": {
+      "type": "float",
+      "default": 0.0,
+      "comment": "Center t0 (a.u.) of g(t)."
+    },
+    "dsf_q_target": {
+      "type": "floatlist",
+      "default": "1.0",
+      "comment": "Target |q| list (1/bohr); shell averaging around each target."
+    },
+    "dsf_q_half_width": {
+      "type": "float",
+      "default": 0.05,
+      "comment": "Half-width in |G| for shell binning (1/bohr)."
+    },
+    "dsf_drive_q_index": {
+      "type": "int",
+      "default": 0,
+      "comment": "Index into dsf_q_target for the driving cos(q·r) wavevector (nearest mesh G)."
+    }
+  },
+  "DSF": {
+    "comment": {
+      "type": "str",
+      "default": "Scalar cos(q·r) drive for task = DSF. Raw delta rho_q(t) is written as NumPy .npy files."
+    },
+    "q": {
+      "type": "floatlist",
+      "default": "0.7",
+      "comment": "Target |q| in 1/bohr. The drive is the cell-commensurate wavevector along z nearest the first entry."
+    },
+    "v0": {
+      "type": "float",
+      "default": 1e-4,
+      "comment": "Amplitude in Hartree of v0 * g(t) * 2 cos(q·r)."
+    },
+    "tw": {
+      "type": "float",
+      "default": 0.3,
+      "comment": "Width of the normalized Gaussian g(t), in a.u. of time."
+    },
+    "t0": {
+      "type": "float",
+      "default": 1.5,
+      "comment": "Center of g(t) in a.u. Keep the whole pulse inside the propagation."
+    },
+    "temperature": {
+      "type": "float",
+      "default": 2.0,
+      "comment": "Electronic temperature in eV used when S(omega) is built from Im chi."
+    },
+    "outfile": {
+      "type": "str",
+      "default": "dsf",
+      "comment": "File stem. The run writes <stem>_t.npy and <stem>_delta_rho.npy."
     }
   },
   "CASIDA": {
@@ -832,6 +913,56 @@
       "default": null,
       "options": "",
       "comment": "Output file for the potential."
+    }
+  },
+  "PROJECTILE": {
+    "comment": {
+      "type": "str",
+      "default": "Moving Gaussian projectile for task = Stopping. It is not an ion in the local pseudopotential."
+    },
+    "charge": {
+      "type": "float",
+      "default": 1.0,
+      "options": "",
+      "comment": "Projectile charge in a.u. Use 2.0 for a fully stripped alpha particle."
+    },
+    "position": {
+      "type": "floatlist",
+      "default": "0.5 0.5 0.0",
+      "options": "",
+      "comment": "Initial position in fractional coordinates of the cell.",
+      "example": "position = 0.275 0.925 0.0"
+    },
+    "velocity": {
+      "type": "floatlist",
+      "default": "0.0 0.0 1.0",
+      "options": "",
+      "comment": "Velocity in a.u. The direction is the trajectory and the speed is held fixed.",
+      "example": "velocity = 0.0 0.0 5.0"
+    },
+    "sigma": {
+      "type": "float",
+      "default": 0.3,
+      "options": "",
+      "comment": "Gaussian width of the projectile charge in bohr. Resolve it on the grid and converge the stopping power against it."
+    },
+    "mass": {
+      "type": "float",
+      "default": 1.007,
+      "options": "",
+      "comment": "Mass in amu. Used only for the momentum column; the trajectory is analytic."
+    },
+    "outfile": {
+      "type": "str",
+      "default": "Stopping_Power.data",
+      "options": "",
+      "comment": "Stopping output. Columns match SHRED: time, R, P, S(t), <S>, rho, rho/<rho>, F."
+    },
+    "ewald": {
+      "type": "bool",
+      "default": true,
+      "options": "True, False",
+      "comment": "Add the point-ion Ewald force on the projectile during the run, using the ions and valence charges from the structure. The projectile stays out of the local pseudopotential."
     }
   }
 }
